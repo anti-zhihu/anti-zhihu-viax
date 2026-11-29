@@ -1,61 +1,73 @@
-# anti-zhihu-viax — 知乎反诈版（Via 基底）
+# 知乎发评反诈检测（via-antifraud.user.js）
 
-基于官方 Via 浏览器 6.4.0（`via.apk`，versionCode 20250414）反编译重打包。**保留 Via 全部代码与行为**，只做包名/外观定制——知乎游客态页面在 Via 上可以正常打开（干净 WebView、无请求改写、Cookie 不被检测手术污染），这正是自研壳（`zhihu-antifraud-browser`）无法做到的，故换用 Via 作为内核。
+一个运行在安卓 **Via 浏览器 / X 浏览器** 里的用户脚本：发完知乎评论后，自动用「登录视角 + 游客视角」双视角扫描知乎评论接口，告诉你这条评论**是否真的发出去、别人能不能看到**——识别「自己能看到、别人看不到」的 shadowban（仅自己可见）评论。
 
-产物：`anti-zhihu-viax-v1.0.0-unsigned.apk`（项目根目录，未签名，自行签名安装）。
+> 抵制欺诈用户，愿世界没有网络诈骗！
 
-## 与官方 Via / 自研壳的共存
+## 检测原理
 
-| 应用 | 包名 | 说明 |
-|---|---|---|
-| 本项目 | `com.antifraud.zhihu.via` | Via 基底 + 反诈脚本 |
-| 官方 Via | `mark.via` | 可继续共存安装 |
-| 自研壳 | `com.antifraud.zhihu.browser` | 旧方案，保留对照 |
+- **数据通道**：知乎旧版评论接口 `/api/v4/answers|articles/<id>/comments`（新版 v5 接口被风控墙拦截时它依旧可用），全量分页扫描（最多 30 页 / 约 600 条，从表尾反向扫——新评论通常几页内命中）。
+- **登录视角**：页面内 `fetch` 自动携带 HttpOnly 的 `z_c0`，等于"你自己看到的评论区"。
+- **游客视角**：`GM_xmlhttpRequest` 显式补齐 UA / Referer / Cookie（d_c0 等），等于"陌生人看到的评论区"；退出登录或无痕状态下也能工作。
+- **三保险触发**：网络捕获（patch 页面 fetch/XHR 观察评论写请求）+ DOM 监听 + 手动按钮，任一路径拿到你发出的评论内容后自动开始检测。
 
-## 相对官方 via.apk 的全部改动（可复现，见 `build-anti-via.bat`）
+## 判定结果
 
-1. **包名** `mark.via` → `com.antifraud.zhihu.via`：
-   - `AndroidManifest.xml` 全局替换（package 属性、自定义权限 `com.antifraud.zhihu.via.permission.BROADCAST`、FileProvider authorities `com.antifraud.zhihu.via.provider`、桌面快捷方式 `res/xml{,-v22}/f.xml` 的 targetPackage/action/targetClass）
-   - smali 中 82 处 `const-string "mark.via…"` 同步（广播 action / provider authority / 下载目录名），**类引用 `Lmark/via/` 未动**——smali 类路径保持原位
-2. **版本** versionCode `20250414` → `1`，versionName `6.4.0` → `1.0.0`（apktool.yml）
-3. **应用名** `Via` → `知乎反诈版`（`res/values*/strings.xml` 的 c1，含 zh-rCN/zh-rTW）
-4. **图标**（与 anti-zhihu-app 一致的荒原图标）：
-   - adaptive-icon 背景 `@color/a_`：白 → 知乎蓝 `#FF0066FF`（该色仅被图标背景引用）
-   - 前景：删除 `drawable-anydpi-v21/ca.xml`（vector 变体，删变体不删资源条目 → 资源 ID 不变），`drawable-xxxhdpi/ca.png` 替换为荒原图 432×432（内容 88% 居中）
-   - `mipmap-xxhdpi/ic_launcher.png` 替换为荒原图 144×144
-5. **未改动**：dex 逻辑、WebView 配置、UA、assets、更新检查端点
+| 结果 | 含义 |
+|---|---|
+| ✅ 已正常发出（游客视角可见） | 评论公开，任何人可见 |
+| ⛔ 仅自己可见（登录可见、游客缺失） | **疑似 shadowban**——评论只对你可见 |
+| ⛔ 登录视角也未找到 | 可能已删除或被隐藏（评论量大时可能漏检，可重试） |
+| ❓ / ⚠️ 风控拦截 / 数据不可达 | 该视角被知乎风控（403/401）或请求失败，**如实标注、不猜测**，建议换网络环境重试 |
 
-## 反诈脚本 `scripts/via-antifraud.user.js`
+## 功能特性
 
-Via 内置用户脚本引擎（27 个 GM_* API、@run-at document-start、unsafeWindow）。脚本移植自壳工程 hook.js + checker.js：
+- **楼中楼支持**：回复某条评论（含回复"楼中楼"）同样能检测，自动定位根评论的子评论列表；child_comments 接口被风控墙时自动兜底扫顶层扁平列表。
+- **大评论区可用**：对几百条评论的热门回答全量扫描，新评论从表尾反向秒级命中。
+- **悬浮按钮**：自动贴住评论区蓝色「发布」按钮下方，发布后原地保持；可拖动、位置记忆；快滑/键盘弹出不脱队。
+- **继续检测**：检测面板「开始检测」右侧的灰色按钮，一键重复上一次检测，无需重新粘贴评论内容——应对"评论还没刷出来 / 后台审核超过 10 秒"导致的首次漏检。
+- **辅助 Cookie（跨账号 shadowban 复核）**：设置另一个知乎账号的 Cookie 后，游客视角改用辅助账号"侧看"，得到真·第三方视角的可见性结论。
 
-- **捕获**：patch 页面 fetch/XHR，观察评论写请求（POST/PUT 且 URL 含 comment、排除 like/report 等动词），从成功响应提取评论对象存 GM 存储，10 秒后自动检测
-- **双视角检测**：旧版评论接口 `/api/v4/answers|articles/<id>/comments`（v5 被风控墙时依旧 200）
-  - 登录视角：GM_xmlhttpRequest 默认带 Cookie
-  - 游客视角：`anonymous: true`——Via 的 GM 实现中该参数完全跳过 Cookie 组装（逆向自 `d/g/e/c/e.smali`），等价壳工程的原生摘 z_c0，且**不污染浏览器 Cookie**
-- **判定**：游客可见=正常发出；登录可见+游客缺失=仅自己可见（shadowban 嫌疑）；登录也不可见=未公开；403=该视角被风控、如实标注无法判定
-- **限制**：无跨账号复核视角（脚本拿不到其他账号的 HttpOnly z_c0）；游客视角结果依赖 IP 信誉；仅支持 answer/article 两类资源
+## 安装（Via / X 浏览器）
 
-导入方式（二选一）：
-1. 把 `via-antifraud.user.js` 传到手机，用本 APP 打开该文件（Via 识别 `.user.js` 自动进入安装页）；
-2. 或 Via 菜单 → 设置 → 通用 → 脚本 → 右上 `+` → 导入（剪贴板/文件）。
+1. 把 `scripts/via-antifraud.user.js` 传到手机，用浏览器打开该文件——识别 `.user.js` 后自动进入脚本安装页；
+2. 或在浏览器脚本管理里手动导入：**菜单 → 设置 → 通用 → 脚本 → 右上角「+」→ 导入**（剪贴板 / 文件）。
 
-## 构建
+匹配范围：`www.zhihu.com` 与 `zhuanlan.zhihu.com`，`document-start` 注入。版本以脚本头 `@version` 为准。
 
-```
-cd anti-zhihu-viax
-cmd.exe //c build-anti-via.bat unpack   # via.apk -> via-dec（含全部修改后状态在 git 无,重做修改需按上表）
-cmd.exe //c build-anti-via.bat pack     # via-dec -> 根目录 anti-zhihu-viax-v1.0.0-unsigned.apk
-```
+## 使用
 
-签名（自备 keystore）：
+- **自动**：发出评论约 10 秒后自动开始检测，结果以浮层显示。
+- **手动**：点悬浮按钮「检」打开面板 →「开始检测」（可选：在输入框粘贴评论内容片段辅助定位）；检测失败再点「继续检测」重扫。
+- **菜单命令**：
+  - 反诈检测：最近发出的评论
+  - 按钮位置复位（左上角）
+  - 清除捕获记录
+  - 设置辅助 Cookie（shadowban 跨账号检测）
+  - 查看/清除辅助 Cookie
+  - 一键清理所有脏数据
 
-```
-.build-env\android-sdk\build-tools\34.0.0\apksigner.bat sign --ks my.jks --out signed.apk anti-zhihu-viax-v1.0.0-unsigned.apk
-```
+### 设置辅助 Cookie
 
-## 已知事项
+辅助账号 = 另一个知乎号，用来"侧看"你的评论是否被 shadowban：
 
-- dex 无签名自检（`GET_SIGNATURES` 0 处，仅 Crashlytics SDK 内部取签名）——重打包换签名不会被应用自身拒绝，已逆向确认
-- 应用内更新检查仍连 viayoo.com：若提示更新**不要点**（下载的是官方版，签名不同无法覆盖安装）
-- 真机验证状态：见根目录交付说明（安装、游客态知乎页面、图标/名称、脚本检测）
+1. 辅助账号在浏览器登录知乎后，F12 → Application → Cookies → www.zhihu.com；
+2. 复制 `z_c0`（HttpOnly，必需）、`d_c0`、`token_z`（可选）；
+3. 脚本菜单 →「设置辅助 Cookie」→ 粘贴保存。
+
+Cookie 有效期约 1–2 周，过期后重新登录辅助账号再设置一次。不设置也能用，只是游客视角退化为真游客（无跨账号复核）。
+
+## 已知限制
+
+- 游客视角的判定依赖当前 IP 信誉：被知乎风控时会如实标注「无法判定」而非给出错误结论。
+- 仅支持回答（answer）与专栏（article）两类资源的评论区。
+- 仅两级评论（知乎本身的结构），更深层级按二级处理。
+
+## 隐私
+
+- 所有检测请求由你手机上的浏览器直接发往知乎，**没有中间服务器**。
+- 评论内容、辅助 Cookie、按钮位置等数据只存在脚本的 GM 存储里（浏览器本地），不上传任何服务器。
+
+## 关于本仓库
+
+本仓库只发布用户脚本与使用说明。名称中的 `anti-zhihu-viax` 亦指配套的「知乎反诈版」浏览器壳应用（基于 Via 6.4.0 重打包），壳应用 APK 不在本仓库分发。

@@ -1,21 +1,8 @@
-# 构建产物（APK 与签名产物）——脚本用户无需，不入库
-*.apk
-*.idsig
-
-# 反编译/构建工程与工具（开发环境）
-tools/
-via-dec/
-build/
-
-# 签名证书与密钥（绝不入库）
-*.jks
-*.keystore
-*.p12
-*.pem
-*.key
-*.cert
-
-# 开发测试截图
-*.png
-*.jpg
-*.jpeg
+# 本仓库只发布用户脚本与说明文档，其余一律不入库（白名单式）
+# 开发内容（APK/反编译工程/构建工具/证书密钥/截图等）即使在本地存在也不会被提交
+*
+!README.md
+!.gitignore
+!scripts/
+scripts/*
+!scripts/via-antifraud.user.js
