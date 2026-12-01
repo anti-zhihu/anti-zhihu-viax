@@ -2,7 +2,7 @@
 // ==抵制欺诈用户，愿世界没有网络诈骗！==
 // @name         知乎发评反诈检测
 // @namespace    com.antifraud.zhihu.viax
-// @version      1.0.28
+// @version      1.0.29
 // @description  检测知乎评论是否真实发出：登录视角走页面 fetch，游客视角走 GM+显式 Cookie/UA/Referer，双视角扫描旧版评论接口，判定「正常发出 / 仅自己可见 / 未公开」。三保险触发：网络捕获 + DOM 监听 + 手动按钮；按钮自动贴住蓝色「发布」按钮，发布后原地保持，快速滚动不脱队。当前适配安卓Via、X浏览器。
 // @match        https://www.zhihu.com/*
 // @match        https://zhuanlan.zhihu.com/*
@@ -88,6 +88,11 @@
  *     rootCommentId 等已解析字段），无需手动往输入框粘贴内容；无历史记录时退化为
  *     buildTask(null)（按最新捕获记录检测）
  *   - 适用：首次检测遇「评论未刷新出 / 后台审核超 10 秒」漏检时一键重扫
+ * v1.0.29 面板右上角控制按钮优化：
+ *   - 「×」关闭按钮放大为 26×26 正方形热区（与「开始检测」按钮等高，易于触摸），
+ *     并新增同尺寸「–」最小化按钮
+ *   - 最小化只隐藏界面、不中断正在进行的检测；检测完成（done/error）后自动恢复显示
+ *   - 「×」为彻底关闭：检测结束也不会自动弹出；点「检」重新打开会重置该状态
  */
 
 (function () {
@@ -1328,6 +1333,9 @@
   var panelEl = null;
   var fabEl = null;
   var hostEl = null;
+  var panelKind = '';        // 当前面板状态：manual / running / done / error
+  var panelMinimized = false; // 用户点了最小化（检测完成后自动恢复）
+  var panelClosed = false;    // 用户点了关闭（检测完成也不恢复）
   function ensureStyle() {
     try {
       GM_addStyle(
@@ -1342,7 +1350,10 @@
         + '.zaf-title{font-weight:700;color:#0066ff;margin-bottom:6px}'
         + '.zaf-body{word-break:break-all}'
         + '.zaf-sub{color:#888;font-size:11px}'
-        + '.zaf-close{position:absolute;top:6px;right:10px;cursor:pointer;color:#999;font-size:16px}'
+        + '.zaf-ctrls{position:absolute;top:5px;right:6px;display:flex;gap:2px;align-items:center}'
+        + '.zaf-ctrl{width:26px;height:26px;line-height:26px;text-align:center;border-radius:6px;color:#999;'
+        + 'font-size:18px;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}'
+        + '.zaf-ctrl:active{background:#eef3ff;color:#0066ff}'
         + '.zaf-input{width:100%;box-sizing:border-box;margin-top:8px;padding:6px 8px;border:1px solid #ccc;border-radius:6px;font-size:12px}'
         + '.zaf-btn{margin-top:8px;background:#0066ff;color:#fff;border:0;border-radius:6px;padding:6px 14px;font-size:12px;cursor:pointer}'
         + '.zaf-toast{position:absolute;z-index:2147483647;background:rgba(0,0,0,.8);color:#fff;font-size:12px;pointer-events:none;'
@@ -1410,7 +1421,10 @@
       if (!panelEl) {
         panelEl = document.createElement('div');
         panelEl.className = 'zaf-panel';
-        panelEl.innerHTML = '<div class="zaf-close" id="zaf-x">×</div>'
+        panelEl.innerHTML = '<div class="zaf-ctrls">'
+          + '<div class="zaf-ctrl" id="zaf-min" title="最小化（不中断检测）">–</div>'
+          + '<div class="zaf-ctrl" id="zaf-x" title="关闭">×</div>'
+          + '</div>'
           + '<div class="zaf-title">知乎发评反诈检测</div>'
           + '<div class="zaf-body" id="zaf-body"></div>'
           + '<input class="zaf-input" id="zaf-in" placeholder="可选：粘贴你发的评论内容片段"/>'
@@ -1419,7 +1433,18 @@
           + '<button class="zaf-btn" id="zaf-again" style="flex:1;margin-top:0;background:#f5f5f5;color:#1a1a1a;border:1px solid #ddd;">继续检测</button>'
           + '</div>';
         hostEl.appendChild(panelEl);
-        panelEl.querySelector('#zaf-x').onclick = function () { panelEl.style.display = 'none'; };
+        panelEl.querySelector('#zaf-x').onclick = function () {
+          panelClosed = true;
+          panelMinimized = false;
+          panelEl.style.display = 'none';
+        };
+        // 最小化：仅隐藏界面，不中断正在进行的检测；检测完成（done/error）自动恢复显示
+        panelEl.querySelector('#zaf-min').onclick = function () {
+          panelClosed = false;
+          panelMinimized = true;
+          panelEl.style.display = 'none';
+          if (panelKind === 'running') toast('已最小化，检测继续进行，完成后自动弹出结果');
+        };
         panelEl.querySelector('#zaf-go').onclick = function () {
           try {
             var t = panelEl.querySelector('#zaf-in').value || '';
@@ -1452,11 +1477,26 @@
           }
         };
       }
-      panelEl.style.display = 'block';
+      panelKind = kind || '';
+      // 手动打开 / 开始新检测：清空隐藏状态
+      if (kind === 'manual' || kind === 'running') {
+        panelClosed = false;
+        panelMinimized = false;
+      }
+      // 最小化状态下检测结束：自动恢复界面
+      if (panelMinimized && (kind === 'done' || kind === 'error')) {
+        panelMinimized = false;
+        toast('检测已完成，界面已恢复');
+      }
+      // 用户主动关闭过的面板，检测结束也不弹出
+      var shouldShow = !(panelClosed && (kind === 'done' || kind === 'error'));
+      panelEl.style.display = shouldShow ? 'block' : 'none';
       panelEl.querySelector('#zaf-body').innerHTML = html;
-      placePanel();
+      if (shouldShow) placePanel();
       if (kind === 'done') {
-        setTimeout(function () { if (panelEl) panelEl.style.display = 'none'; }, 25000);
+        setTimeout(function () {
+          if (panelEl && !panelMinimized && panelKind === 'done') panelEl.style.display = 'none';
+        }, 25000);
       }
     } catch (e) { }
   }
