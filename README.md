@@ -30,8 +30,10 @@
 
 ## 安装（Via / X 浏览器）
 
-1. 把 `scripts/via-antifraud.user.js` 传到手机，用浏览器打开该文件——识别 `.user.js` 后自动进入脚本安装页；
-2. 或在浏览器脚本管理里手动导入：**菜单 → 设置 → 通用 → 脚本 → 右上角「+」→ 导入**（剪贴板 / 文件）。
+- **Via 浏览器**：菜单 → 设置 → 脚本 → 右上角「+」→ 复制 js 代码 / 剪贴板粘贴。
+- **X 浏览器**：菜单 → 设置 → 用户脚本 → 右上角「添加脚本」→ 复制 js 代码 / 剪贴板粘贴。
+
+亦可把 `scripts/via-antifraud.user.js` 传到手机，用浏览器直接打开该文件——识别 `.user.js` 后自动进入脚本安装页。
 
 匹配范围：`www.zhihu.com` 与 `zhuanlan.zhihu.com`，`document-start` 注入。版本以脚本头 `@version` 为准。
 
