@@ -2,7 +2,7 @@
 // ==抵制欺诈用户，愿世界没有网络诈骗！==
 // @name         知乎发评反诈检测
 // @namespace    com.antifraud.zhihu.viax
-// @version      1.0.29
+// @version      1.0.30
 // @description  检测知乎评论是否真实发出：登录视角走页面 fetch，游客视角走 GM+显式 Cookie/UA/Referer，双视角扫描旧版评论接口，判定「正常发出 / 仅自己可见 / 未公开」。三保险触发：网络捕获 + DOM 监听 + 手动按钮；按钮自动贴住蓝色「发布」按钮，发布后原地保持，快速滚动不脱队。当前适配安卓Via、X浏览器。
 // @match        https://www.zhihu.com/*
 // @match        https://zhuanlan.zhihu.com/*
@@ -93,6 +93,12 @@
  *     并新增同尺寸「–」最小化按钮
  *   - 最小化只隐藏界面、不中断正在进行的检测；检测完成（done/error）后自动恢复显示
  *   - 「×」为彻底关闭：检测结束也不会自动弹出；点「检」重新打开会重置该状态
+ * v1.0.30 按钮定位与结果面板行为：
+ *   - 默认「检」固定在左上角，不随页面滚动改变相对屏幕位置；点「回复」也不再自动贴到发布按钮下
+ *   - 拖到右下角（12 小时制 4–5 点钟区域）松手 → 开启「跟随发布按钮」模式，回复时自动贴到发布按钮下方；
+ *     拖到其他位置松手 → 固定在落点（并取消该模式）
+ *   - 检测结果为「已正常发出」时，面板 10 秒后自动最小化收起；其他结论（疑似 shadowban/被拦截/无法判定等）不自动收起
+ *   - 自动收起计时期间，用户触碰面板或任一按钮即取消本次自动收起
  */
 
 (function () {
@@ -1008,7 +1014,8 @@
       }));
       showPanel('done', v.text
         + (node ? '<br><span class="zaf-sub">命中：id=' + node.id + ' · ' + clip((authorInfo(node) || {}).name || '?', 20) + ' · ' + clip(textOfContent(node.content), 40) + '</span>' : '')
-        + '<br><span class="zaf-sub">totals=' + login.totals + ' · ' + log.slice(-3).join(' | ') + '</span>');
+        + '<br><span class="zaf-sub">totals=' + login.totals + ' · ' + log.slice(-3).join(' | ') + '</span>',
+        v.key === 'visible' ? 10000 : 0);   // 仅「已正常发出」10 秒后自动收起
     } catch (e) {
       showPanel('error', '❌ 检测异常：' + clip(e && e.message || e, 120));
     }
@@ -1104,8 +1111,18 @@
   // fixed 由合成器直接钉住，滚动零延迟；visualViewport 平移/缩放时整体补偿。
   // 所有 UI（按钮/弹窗/toast）都挂在这个 height:0 的 fixed 容器里。
   var fabMode = 'manual';   // manual=手动位置  anchor=跟随发布按钮  hold=发布后原地停住
+  var fabAnchorMode = false; // true=「右下角模式」：回复时自动贴到「发布」按钮下方
   var dragBusyUntil = 0;
   var lastTick = 0;
+
+  function getFabAnchorMode() {
+    try { return GM_getValue('zaf_fab_anchor', '0') === '1'; } catch (e) { return false; }
+  }
+
+  function setFabAnchorMode(v) {
+    fabAnchorMode = !!v;
+    try { GM_setValue('zaf_fab_anchor', fabAnchorMode ? '1' : '0'); } catch (e) { }
+  }
 
   function getBtnPos() {
     // 默认 10 点钟（左上）；拖动后持久化为可视区比例
@@ -1231,16 +1248,28 @@
     } catch (e) { return false; }
   }
 
+  // 判断按钮落点是否在「右下角」区域（12 小时制 4–5 点钟方向）
+  // 该区域内拖动松手 → 开启「跟随发布按钮」模式；其余位置 → 固定在当前坐标
+  function isBottomRightZone(left, top) {
+    try {
+      var s = vpSize();
+      var cx = (left + 22) / Math.max(1, s.w);
+      var cy = (top + 22) / Math.max(1, s.h);
+      return cx >= 0.58 && cy >= 0.62;
+    } catch (e) { return false; }
+  }
+
   function keepFabInView() {
     try {
       if (!fabEl) return;
       var s = vpSize();
       var l = parseFloat(fabEl.style.left) || 0;
       var t = parseFloat(fabEl.style.top) || 0;
-      if (l + 44 < 2 || t + 44 < 2 || l > s.w - 2 || t > s.h - 2) {
-        fabMode = 'manual';
-        setFabPx(s.w - 52, 8);                            // 移出可视区 → 右上角
-        saveFabRatio();
+      var maxL = Math.max(6, s.w - 52), maxT = Math.max(6, s.h - 52);
+      var nl = Math.min(Math.max(6, l), maxL);
+      var nt = Math.min(Math.max(6, t), maxT);
+      if (nl !== l || nt !== t) {                 // 视口变化（键盘弹出/缩放）→ 就地夹回可视区
+        setFabPx(nl, nt);
       }
     } catch (e) { }
   }
@@ -1253,10 +1282,9 @@
       syncHost();
       if (!fabEl) return;
       if (now < dragBusyUntil) return;                    // 拖动中不抢位置
-      if (anchorToPublish()) return;                      // 有发布按钮：贴其下方
-      if (fabMode === 'anchor') {                         // 发布完成、按钮消失：原地停住
+      if (fabAnchorMode && anchorToPublish()) return;      // 仅右下角模式：贴「发布」下方
+      if (fabMode === 'anchor') {                          // 发布完成、按钮消失：原地停住
         fabMode = 'hold';
-        saveFabRatio();
       }
       keepFabInView();
     } catch (e) { }
@@ -1321,6 +1349,14 @@
           if (!moved) return;
           fabMode = 'manual';
           saveFabRatio();
+          // 落点在右下角 → 开启跟随「发布」按钮；否则固定当前位置
+          var l = parseFloat(el.style.left) || 0;
+          var t = parseFloat(el.style.top) || 0;
+          var zone = isBottomRightZone(l, t);
+          if (zone !== fabAnchorMode) {
+            setFabAnchorMode(zone);
+            toast(zone ? '已开启「跟随发布按钮」模式（拖出右下角可取消）' : '按钮已固定在此位置');
+          }
         } catch (e) { }
       });
       el.addEventListener('touchcancel', function () {
@@ -1336,6 +1372,28 @@
   var panelKind = '';        // 当前面板状态：manual / running / done / error
   var panelMinimized = false; // 用户点了最小化（检测完成后自动恢复）
   var panelClosed = false;    // 用户点了关闭（检测完成也不恢复）
+  var autoMinTimer = null;    // 检测成功后自动收起的计时器
+
+  // 取消「检测成功后自动收起」
+  function cancelAutoMinimize() {
+    if (autoMinTimer) { clearTimeout(autoMinTimer); autoMinTimer = null; }
+  }
+
+  // 检测成功（已正常发出）后延时自动最小化；期间用户触碰 UI 则本次取消
+  function armAutoMinimize(ms) {
+    cancelAutoMinimize();
+    autoMinTimer = setTimeout(function () {
+      autoMinTimer = null;
+      try {
+        if (!panelEl || panelKind !== 'done') return;          // 状态已变（又发起新检测等）
+        if (panelEl.style.display === 'none') return;          // 已不可见
+        panelClosed = false;
+        panelMinimized = true;
+        panelEl.style.display = 'none';                        // 收起 UI（等价最小化）
+      } catch (e) { }
+    }, ms);
+  }
+
   function ensureStyle() {
     try {
       GM_addStyle(
@@ -1399,13 +1457,15 @@
         fabEl = document.createElement('button');
         fabEl.className = 'zaf-fab';
         fabEl.textContent = '检';
-        fabEl.title = '知乎发评反诈检测（自动贴住「发布」，可拖动）';
+        fabEl.title = '知乎发评反诈检测（可拖动；拖到右下角可跟随「发布」按钮）';
         fabEl.onclick = function () {
           try {
-            showPanel('manual', '刚发完评论？点下方「开始检测」；或先在输入框粘贴评论内容片段。<br><span class="zaf-sub">提示：按钮可拖动换位置，位置会记住。</span>');
+            cancelAutoMinimize();
+            showPanel('manual', '刚发完评论？点下方「开始检测」；或先在输入框粘贴评论内容片段。<br><span class="zaf-sub">提示：按钮可拖动换位置，位置会记住；拖到右下角则回复时自动跟随「发布」按钮。</span>');
           } catch (e) { }
         };
         attachDrag(fabEl);
+        fabAnchorMode = getFabAnchorMode();
       }
       hostEl.appendChild(fabEl);
       if (fabMode === 'manual') applyBtnPos();
@@ -1413,11 +1473,11 @@
     } catch (e) { }
   }
 
-  function showPanel(kind, html) {
+  function showPanel(kind, html, autoHideMs) {
     try {
       mountHost();
       mountFab();
-      if (!hostEl) { setTimeout(function () { showPanel(kind, html); }, 300); return; }
+      if (!hostEl) { setTimeout(function () { showPanel(kind, html, autoHideMs); }, 300); return; }
       if (!panelEl) {
         panelEl = document.createElement('div');
         panelEl.className = 'zaf-panel';
@@ -1433,13 +1493,19 @@
           + '<button class="zaf-btn" id="zaf-again" style="flex:1;margin-top:0;background:#f5f5f5;color:#1a1a1a;border:1px solid #ddd;">继续检测</button>'
           + '</div>';
         hostEl.appendChild(panelEl);
+        // 检测成功后「10 秒自动收起」期间，只要用户碰了面板或按钮，本次取消自动收起
+        var cancelOnTouch = function () { cancelAutoMinimize(); };
+        panelEl.addEventListener('touchstart', cancelOnTouch, { passive: true });
+        panelEl.addEventListener('mousedown', cancelOnTouch);
         panelEl.querySelector('#zaf-x').onclick = function () {
+          cancelAutoMinimize();
           panelClosed = true;
           panelMinimized = false;
           panelEl.style.display = 'none';
         };
         // 最小化：仅隐藏界面，不中断正在进行的检测；检测完成（done/error）自动恢复显示
         panelEl.querySelector('#zaf-min').onclick = function () {
+          cancelAutoMinimize();
           panelClosed = false;
           panelMinimized = true;
           panelEl.style.display = 'none';
@@ -1478,8 +1544,9 @@
         };
       }
       panelKind = kind || '';
-      // 手动打开 / 开始新检测：清空隐藏状态
+      // 手动打开 / 开始新检测：清空隐藏状态并取消上一次的自动收起
       if (kind === 'manual' || kind === 'running') {
+        cancelAutoMinimize();
         panelClosed = false;
         panelMinimized = false;
       }
@@ -1493,10 +1560,12 @@
       panelEl.style.display = shouldShow ? 'block' : 'none';
       panelEl.querySelector('#zaf-body').innerHTML = html;
       if (shouldShow) placePanel();
+      // 仅「已正常发出」才在 10 秒后自动收起；其他结论保持显示
       if (kind === 'done') {
-        setTimeout(function () {
-          if (panelEl && !panelMinimized && panelKind === 'done') panelEl.style.display = 'none';
-        }, 25000);
+        if (shouldShow && autoHideMs > 0) armAutoMinimize(autoHideMs);
+        else cancelAutoMinimize();
+      } else {
+        cancelAutoMinimize();
       }
     } catch (e) { }
   }
@@ -1621,9 +1690,10 @@
     });
     GM_registerMenuCommand('按钮位置复位（左上角）', function () {
       fabMode = 'manual';
-      setBtnPos(0.04, 0.04);
+      setFabAnchorMode(false);
+      setBtnPos(0, 0);
       applyBtnPos();
-      toast('按钮已复位到左上角');
+      toast('按钮已复位到左上角（不再跟随发布按钮）');
     });
     GM_registerMenuCommand('清除捕获记录', function () {
       GM_setValue('zaf_last_comment', 'null');
@@ -1650,14 +1720,15 @@
       }
     });
     GM_registerMenuCommand('一键清理所有脏数据', function () {
-      var keys = ['zaf_last_comment', 'zaf_me', 'zaf_last_result', 'zaf_btn_pos', 'zaf_helper_cookie'];
+      var keys = ['zaf_last_comment', 'zaf_me', 'zaf_last_result', 'zaf_btn_pos', 'zaf_helper_cookie', 'zaf_fab_anchor'];
       var cleared = [];
       keys.forEach(function (k) {
         try { GM_deleteValue(k); cleared.push(k); } catch (e) { }
       });
       toast('已清理 ' + cleared.length + ' 项旧版数据');
-      fabMode = 'auto';
-      setBtnPos(0.04, 0.04);
+      fabMode = 'manual';
+      setFabAnchorMode(false);
+      setBtnPos(0, 0);
       applyBtnPos();
     });
   } catch (e) { }
@@ -1668,6 +1739,15 @@
   // - replyCommentId == resourceId（根评论时 parent_comment_id 被填成 resource_id）
   // - rootCommentId='0'（同上）
   function cleanupLegacyData() {
+    // v1.0.30 一次性迁移：旧版会把「检」按钮停在发布按钮附近，
+    // 新版默认固定在左上角且不自动跟随 → 首次运行时重置位置与跟随开关
+    try {
+      if (GM_getValue('zaf_ui_v130', '0') !== '1') {
+        GM_setValue('zaf_btn_pos', JSON.stringify({ x: 0, y: 0 }));
+        GM_setValue('zaf_fab_anchor', '0');
+        GM_setValue('zaf_ui_v130', '1');
+      }
+    } catch (e) { }
     try {
       var raw = GM_getValue('zaf_last_comment', 'null');
       if (!raw || raw === 'null') return;
